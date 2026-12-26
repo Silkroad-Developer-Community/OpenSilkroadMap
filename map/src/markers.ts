@@ -11,11 +11,6 @@ import { getDungeonFloorKey } from "./navmesh";
 export let npcsData: any[] = [];
 export let teleportsData: any[] = [];
 
-export let renderTeleports = true;
-export function setRenderTeleports(val: boolean) {
-  renderTeleports = val;
-}
-
 export const markerSource = new VectorSource();
 export const markerLayer = new VectorLayer({
   source: markerSource,
@@ -70,7 +65,7 @@ export function updateMarkers(currentLayerKey: string) {
       feature.setStyle(npcStyle);
       markerSource.addFeature(feature);
 
-      if (renderTeleports && showNPCTeleports && npc.teleport && Array.isArray(npc.teleport)) {
+      if (showNPCTeleports && npc.teleport && Array.isArray(npc.teleport)) {
         npc.teleport.forEach((dest: any) => {
           let destRegion = dest.region;
           if (destRegion < 0) destRegion += 65536;
@@ -138,7 +133,7 @@ export function updateMarkers(currentLayerKey: string) {
         connectionToggleCache[tp.type] = showConnections;
       }
 
-      if (renderTeleports && showConnections && tp.teleport && Array.isArray(tp.teleport)) {
+      if (showConnections && tp.teleport && Array.isArray(tp.teleport)) {
         tp.teleport.forEach((dest: any) => {
           let destRegion = dest.region;
           if (destRegion < 0) destRegion += 65536;

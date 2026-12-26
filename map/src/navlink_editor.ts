@@ -6,6 +6,8 @@ import MapBrowserEvent from "ol/MapBrowserEvent";
 import { Style, Circle, Fill, Stroke } from "ol/style";
 import Select from "ol/interaction/Select";
 import Translate from "ol/interaction/Translate";
+import DragBox from "ol/interaction/DragBox";
+import DragPan from "ol/interaction/DragPan";
 import { currentLayerKey } from "./map";
 import { convertMapToSRO } from "./coord";
 import { PMTilesDB } from "./pmtiles_db";
@@ -14,10 +16,13 @@ import { navlinkSource, navlinkLayer } from "./navlink_viz";
 import { getDungeonFloorKey } from "./navmesh";
 
 const EDITS_DB_KEY = "navlink_edits";
-const SEGMENT_LENGTH = 50;
+const SEGMENT_STEP = 10;
+const MIN_SEGMENT_LENGTH = 10;
+const DEFAULT_SEGMENT_LENGTH = 50;
+let segmentLength = DEFAULT_SEGMENT_LENGTH;
 const SNAP_THRESHOLD = 60;
 
-export type EditorMode = "view" | "extend" | "move" | "delete";
+export type EditorMode = "view" | "extend" | "extend-direct" | "move" | "delete";
 
 let mapInstance: Map | null = null;
 
@@ -38,9 +43,49 @@ let workingEdges: Record<string, NavlinkWorkingEdge> = {};
 
 let selectInteraction: Select | null = null;
 let translateInteraction: Translate | null = null;
+let dragBoxInteraction: DragBox | null = null;
+let disabledPanInteractions: DragPan[] = [];
 let clickHandler: ((e: MapBrowserEvent<any>) => void) | null = null;
 let pointerMoveHandler: ((e: MapBrowserEvent<any>) => void) | null = null;
 let hoveredFeature: Feature | null = null;
+let edgeSnapEnabled = true;
+let lastPreviewEvent: MapBrowserEvent<any> | null = null;
+let lastPreviewFeature: Feature | null = null;
+
+function refreshExtendPreview() {
+  if (extendSourceNodeId && lastPreviewEvent && (currentMode === "extend" || currentMode === "extend-direct")) {
+    updateExtendPreview(lastPreviewEvent, lastPreviewFeature);
+  }
+}
+
+export function toggleEdgeSnap(): boolean {
+  edgeSnapEnabled = !edgeSnapEnabled;
+  refreshExtendPreview();
+  return edgeSnapEnabled;
+}
+
+export function getSegmentLength(): number {
+  return segmentLength;
+}
+
+export function adjustSegmentLength(delta: number): number {
+  segmentLength = Math.max(MIN_SEGMENT_LENGTH, segmentLength + delta * SEGMENT_STEP);
+  refreshExtendPreview();
+  return segmentLength;
+}
+
+export function resetSegmentLength(): number {
+  segmentLength = DEFAULT_SEGMENT_LENGTH;
+  refreshExtendPreview();
+  return segmentLength;
+}
+
+export function setSegmentLength(value: number): number {
+  const parsed = Number.isFinite(value) ? Math.floor(value) : DEFAULT_SEGMENT_LENGTH;
+  segmentLength = Math.max(MIN_SEGMENT_LENGTH, parsed);
+  refreshExtendPreview();
+  return segmentLength;
+}
 
 let extendSourceNodeId: string | null = null;
 let extendSourceFeature: Feature | null = null;
@@ -290,7 +335,7 @@ function updateExtendPreview(event: MapBrowserEvent<any>, hoveredAtPixel: any) {
   let targetY: number;
   let targetRegion: number;
   let snappedToNode: string | null = null;
-  if (hoveredAtPixel && hoveredAtPixel.get("linkType") === "node") {
+  if (edgeSnapEnabled && hoveredAtPixel && hoveredAtPixel.get("linkType") === "node") {
     targetX = hoveredAtPixel.get("x") as number;
     targetY = hoveredAtPixel.get("y") as number;
     targetRegion = hoveredAtPixel.get("region") as number;
@@ -303,7 +348,9 @@ function updateExtendPreview(event: MapBrowserEvent<any>, hoveredAtPixel: any) {
     );
   } else {
     const sRegion = sro.region < 0 ? sro.region + 65536 : sro.region;
-    const nearest = findNearestWorkingNode(sro.x, sro.y, SNAP_THRESHOLD, extendSourceNodeId!);
+    const nearest = edgeSnapEnabled
+      ? findNearestWorkingNode(sro.x, sro.y, SNAP_THRESHOLD, extendSourceNodeId!)
+      : null;
     if (nearest) {
       targetX = nearest.x;
       targetY = nearest.y;
@@ -331,7 +378,8 @@ function updateExtendPreview(event: MapBrowserEvent<any>, hoveredAtPixel: any) {
     return;
   }
 
-  const nSegments = Math.ceil(distance / SEGMENT_LENGTH);
+  const segmented = currentMode === "extend";
+  const nSegments = segmented ? Math.ceil(distance / segmentLength) : 1;
   const sourceCoords = nodeIdToMapCoords(extendSourceNodeId!);
   if (!sourceCoords) {
     removePreview();
@@ -342,7 +390,7 @@ function updateExtendPreview(event: MapBrowserEvent<any>, hoveredAtPixel: any) {
   const points: number[][] = [sourceCoords];
   const nodeCoords: number[][] = [];
   for (let i = 1; i <= nSegments; i++) {
-    const t = Math.min((i * SEGMENT_LENGTH) / distance, 1);
+    const t = segmented ? Math.min((i * segmentLength) / distance, 1) : 1;
     const nx = sourceNode.x + dx * t;
     const ny = sourceNode.y + dy * t;
     const coordRegion = i === nSegments && snappedToNode ? targetRegion : region;
@@ -383,6 +431,17 @@ function clearExtendSource() {
     extendSourceFeature = null;
   }
   extendSourceNodeId = null;
+  lastPreviewEvent = null;
+  lastPreviewFeature = null;
+}
+
+function getNodeFeatureAtPixel(pixel: any): Feature | null {
+  if (!mapInstance) return null;
+  return (mapInstance.forEachFeatureAtPixel(
+    pixel,
+    (f) => (f.get("linkType") === "node" ? f : undefined),
+    { layerFilter: (l) => l === navlinkLayer },
+  ) || null) as Feature | null;
 }
 
 function setupPointerMoveHandler() {
@@ -396,7 +455,7 @@ function setupPointerMoveHandler() {
     }
 
     const pixel = event.pixel;
-    const feature = mapInstance!.forEachFeatureAtPixel(pixel, (f) => f, { layerFilter: (l) => l === navlinkLayer });
+    const feature = getNodeFeatureAtPixel(pixel);
 
     if (feature && feature.get("linkType") === "node") {
       if (hoveredFeature !== feature) {
@@ -408,9 +467,13 @@ function setupPointerMoveHandler() {
       clearHover();
     }
 
-    if (currentMode === "extend" && extendSourceNodeId) {
+    if ((currentMode === "extend" || currentMode === "extend-direct") && extendSourceNodeId) {
+      lastPreviewEvent = event;
+      lastPreviewFeature = feature;
       updateExtendPreview(event, feature);
     } else {
+      lastPreviewEvent = null;
+      lastPreviewFeature = null;
       removePreview();
     }
   };
@@ -443,6 +506,14 @@ function removeInteractions() {
     mapInstance.removeInteraction(translateInteraction);
     translateInteraction = null;
   }
+  if (dragBoxInteraction) {
+    mapInstance.removeInteraction(dragBoxInteraction);
+    dragBoxInteraction = null;
+  }
+  for (const interaction of disabledPanInteractions) {
+    interaction.setActive(true);
+  }
+  disabledPanInteractions = [];
   if (clickHandler) {
     mapInstance.un("click", clickHandler);
     clickHandler = null;
@@ -463,7 +534,10 @@ export function setMode(mode: EditorMode) {
 
   switch (mode) {
     case "extend":
-      setupExtendMode();
+      setupExtendMode(true);
+      break;
+    case "extend-direct":
+      setupExtendMode(false);
       break;
     case "move":
       setupMoveMode();
@@ -478,16 +552,18 @@ export function setMode(mode: EditorMode) {
   }
 }
 
-function setupExtendMode() {
+function setupExtendMode(segmented = true) {
   if (!mapInstance) return;
 
   clickHandler = (event: MapBrowserEvent<any>) => {
-    if (!editorEnabled || currentMode !== "extend") return;
+    if (!editorEnabled || (currentMode !== "extend" && currentMode !== "extend-direct")) return;
 
     const pixel = event.pixel;
-    const feature = mapInstance!.forEachFeatureAtPixel(pixel, (f) => f, { layerFilter: (l) => l === navlinkLayer });
+    const feature = getNodeFeatureAtPixel(pixel);
 
     if (!extendSourceNodeId) {
+      lastPreviewEvent = event;
+      lastPreviewFeature = feature;
       if (feature && feature.get("linkType") === "node") {
         extendSourceNodeId = feature.get("nodeId") as string;
         extendSourceFeature = feature as Feature;
@@ -535,7 +611,7 @@ function setupExtendMode() {
     let targetRegion: number;
     let existingTargetNodeId: string | null = null;
 
-    if (feature && feature.get("linkType") === "node") {
+    if (edgeSnapEnabled && feature && feature.get("nodeId") !== extendSourceNodeId) {
       existingTargetNodeId = feature.get("nodeId") as string;
       targetX = feature.get("x") as number;
       targetY = feature.get("y") as number;
@@ -544,9 +620,20 @@ function setupExtendMode() {
       const mapCoords = event.coordinate;
       const sro = convertMapToSRO(mapCoords[0], mapCoords[1], currentLayerKey);
       if (!sro) return;
-      targetX = sro.x;
-      targetY = sro.y;
-      targetRegion = sro.region < 0 ? sro.region + 65536 : sro.region;
+      const sRegion = sro.region < 0 ? sro.region + 65536 : sro.region;
+      const nearest = edgeSnapEnabled
+        ? findNearestWorkingNode(sro.x, sro.y, SNAP_THRESHOLD, extendSourceNodeId)
+        : null;
+      if (nearest) {
+        existingTargetNodeId = nearest.nodeId;
+        targetX = nearest.x;
+        targetY = nearest.y;
+        targetRegion = nearest.region;
+      } else {
+        targetX = sro.x;
+        targetY = sro.y;
+        targetRegion = sRegion;
+      }
     }
 
     const sourceNode = workingNodes[extendSourceNodeId];
@@ -562,7 +649,7 @@ function setupExtendMode() {
 
     const region = sourceNode.region;
     let prevNodeId = extendSourceNodeId;
-    const nSegments = Math.ceil(distance / SEGMENT_LENGTH);
+    const nSegments = segmented ? Math.ceil(distance / segmentLength) : 1;
     if (existingTargetNodeId) {
       pushEditAction(`Extended to existing node ${existingTargetNodeId}`);
     } else {
@@ -570,7 +657,7 @@ function setupExtendMode() {
     }
 
     for (let i = 1; i <= nSegments; i++) {
-      const t = Math.min((i * SEGMENT_LENGTH) / distance, 1);
+      const t = segmented ? Math.min((i * segmentLength) / distance, 1) : 1;
       const nx = sourceNode.x + dx * t;
       const ny = sourceNode.y + dy * t;
 
@@ -640,6 +727,8 @@ function setupExtendMode() {
       extendSourceNodeId = lastNodeId;
       extendSourceFeature = lastFeature;
       lastFeature.setStyle(sourceNodeStyle);
+      lastPreviewEvent = event;
+      lastPreviewFeature = lastFeature;
     }
     markDirty();
   };
@@ -659,6 +748,8 @@ function setupMoveMode() {
   translateInteraction = new Translate({
     layers: [navlinkLayer],
     hitTolerance: 8,
+    condition: (e) => e.originalEvent.button === 0,
+    filter: (feature) => feature.get("linkType") === "node",
   });
 
   let movingNodeId: string | null = null;
@@ -714,8 +805,67 @@ function setupMoveMode() {
   mapInstance.addInteraction(translateInteraction);
 }
 
+function deleteFeaturesInExtent(extent: number[]) {
+  const selectedNodeIds = new Set<string>();
+  const selectedEdgeIds = new Set<string>();
+  for (const feature of navlinkSource.getFeatures()) {
+    const linkType = feature.get("linkType") as string;
+    const geometry = feature.getGeometry();
+    if (!geometry || !geometry.intersectsExtent(extent)) continue;
+    if (linkType === "node") {
+      const nodeId = feature.get("nodeId") as string;
+      if (nodeId) selectedNodeIds.add(nodeId);
+    } else if (linkType === "walk" || linkType === "teleport") {
+      selectedEdgeIds.add(generateEdgeId(feature.get("from") as string, feature.get("to") as string));
+    }
+  }
+
+  const edgeIdsToDelete = new Set<string>();
+  for (const [edgeId, edge] of Object.entries(workingEdges)) {
+    const reverseId = generateEdgeId(edge.to, edge.from);
+    if (
+      selectedNodeIds.has(edge.from) ||
+      selectedNodeIds.has(edge.to) ||
+      selectedEdgeIds.has(edgeId) ||
+      selectedEdgeIds.has(reverseId)
+    ) {
+      edgeIdsToDelete.add(edgeId);
+    }
+  }
+
+  if (selectedNodeIds.size === 0 && edgeIdsToDelete.size === 0) return;
+
+  pushEditAction(`Deleted ${selectedNodeIds.size} nodes and ${edgeIdsToDelete.size} edges in rectangle`);
+  for (const nodeId of selectedNodeIds) delete workingNodes[nodeId];
+  for (const edgeId of edgeIdsToDelete) delete workingEdges[edgeId];
+
+  const featuresToRemove = navlinkSource.getFeatures().filter((feature) => {
+    const linkType = feature.get("linkType") as string;
+    if (linkType === "node") return selectedNodeIds.has(feature.get("nodeId") as string);
+    if (linkType === "walk" || linkType === "teleport") {
+      const from = feature.get("from") as string;
+      const to = feature.get("to") as string;
+      return edgeIdsToDelete.has(generateEdgeId(from, to)) || selectedNodeIds.has(from) || selectedNodeIds.has(to);
+    }
+    return false;
+  });
+  for (const feature of featuresToRemove) navlinkSource.removeFeature(feature);
+  markDirty();
+}
+
+function disablePanInteractions() {
+  if (!mapInstance) return;
+  for (const interaction of mapInstance.getInteractions().getArray()) {
+    if (interaction instanceof DragPan && !(interaction as any).__alwaysActivePan) {
+      interaction.setActive(false);
+      disabledPanInteractions.push(interaction);
+    }
+  }
+}
+
 function setupDeleteMode() {
   if (!mapInstance) return;
+  disablePanInteractions();
 
   clickHandler = (event: MapBrowserEvent<any>) => {
     if (!editorEnabled || currentMode !== "delete") return;
@@ -760,6 +910,18 @@ function setupDeleteMode() {
   };
 
   mapInstance.on("click", clickHandler);
+
+  dragBoxInteraction = new DragBox({
+    className: "navlink-delete-box",
+    condition: (e) => e.originalEvent.button === 0,
+  });
+  dragBoxInteraction.on("boxend", () => {
+    if (!dragBoxInteraction) return;
+    const geometry = dragBoxInteraction.getGeometry();
+    if (!geometry) return;
+    deleteFeaturesInExtent(geometry.getExtent());
+  });
+  mapInstance.addInteraction(dragBoxInteraction);
 
   selectInteraction = new Select({
     condition: () => false,

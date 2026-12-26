@@ -3,6 +3,8 @@
     "dev": "cd map && deno task dev",
     "build": "cd map && deno task build",
     "deploy": "uv run scripts/deploy_pages.py",
+    "extract": "uv run scripts/extract_game_source.py",
+    "assets": "uv run scripts/build_assets.py",
     "preview": "cd map && deno task preview"
   }
 }

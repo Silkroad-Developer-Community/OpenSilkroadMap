@@ -161,6 +161,13 @@
           </button>
           <button
             class="editor-mode-btn flex-1 min-w-[44px] px-1 py-1.5 border border-[#444] rounded bg-surface-light text-text-secondary cursor-pointer text-xs transition-all duration-150"
+            data-mode="extend-direct"
+            title="Extend without 50m segmentation"
+          >
+            Direct <span class="opacity-60 text-[10px]">W</span>
+          </button>
+          <button
+            class="editor-mode-btn flex-1 min-w-[44px] px-1 py-1.5 border border-[#444] rounded bg-surface-light text-text-secondary cursor-pointer text-xs transition-all duration-150"
             data-mode="move"
           >
             Move <span class="opacity-60 text-[10px]">S</span>
@@ -174,6 +181,18 @@
         </div>
         <div id="editor-status" class="text-xs text-text-secondary mb-2 min-h-[16px]">
           Click → click map to extend path (50m segments) · Esc to idle
+        </div>
+        <div class="mb-2">
+          <input
+            type="number"
+            id="editor-segment-length"
+            min="10"
+            step="10"
+            value="50"
+            class="material-select text-xs w-full"
+            title="Max distance per link (m)"
+            placeholder="Max dist"
+          />
         </div>
         <div class="flex gap-1.5 flex-wrap">
           <button

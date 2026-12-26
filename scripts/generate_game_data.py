@@ -1,6 +1,8 @@
+import argparse
 import os
 import glob
 import json
+import struct
 import sys
 
 # Configure stdout to use UTF-8
@@ -25,8 +27,69 @@ def find_file_case_insensitive(directory, filename):
     return os.path.join(directory, filename)
 
 
+def parse_hex_float(value):
+    if not value:
+        return None
+    text = value[2:] if value.lower().startswith("0x") else value
+    try:
+        bits = int(text, 16)
+    except ValueError:
+        return None
+    return struct.unpack("<f", struct.pack("<I", bits))[0]
+
+
+def load_object_positions(path, positions):
+    if not path or not os.path.isfile(path):
+        return
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            first_quote = line.find('"')
+            last_quote = line.rfind('"')
+            if first_quote <= 0 or last_quote <= first_quote:
+                continue
+            tokens = line[:first_quote].split()
+            if len(tokens) < 7:
+                continue
+            try:
+                sx = int(tokens[2])
+                sy = int(tokens[3])
+            except ValueError:
+                continue
+            ox = parse_hex_float(tokens[4])
+            oz = parse_hex_float(tokens[5])
+            oy = parse_hex_float(tokens[6])
+            if ox is None or oy is None or oz is None:
+                continue
+            object_name = line[first_quote + 1 : last_quote]
+            region = (sy << 8) | sx
+            positions[object_name.lower()] = (region, ox, oy, oz)
+
+
 def main():
-    base_dir = r"game_source/Media/server_dep/silkroad/textdata"
+    parser = argparse.ArgumentParser(description="Generate NPC and teleport JSON data from Silkroad client files")
+    parser.add_argument(
+        "--media",
+        default=os.path.join("game_source", "Media"),
+        help="Path to extracted Silkroad Media directory",
+    )
+    parser.add_argument(
+        "--data",
+        default=os.path.join("game_source", "Data"),
+        help="Path to extracted Silkroad Data directory",
+    )
+    parser.add_argument(
+        "--map",
+        default=os.path.join("game_source", "Map"),
+        help="Path to extracted Silkroad Map directory",
+    )
+    parser.add_argument(
+        "--assets",
+        default=os.path.join("map", "public", "assets"),
+        help="Output directory for npcs.json and teleports.json",
+    )
+    args = parser.parse_args()
+    base_dir = os.path.join(args.media, "server_dep", "silkroad", "textdata")
     if not os.path.exists(base_dir):
         print(f"Error: Directory {base_dir} not found.")
         sys.exit(1)
@@ -92,6 +155,7 @@ def main():
     print("Step 4: Extracting NPC templates...")
     # Load templates from the merged file
     char_templates = {}
+    character_codes = {}
     try:
         with open(merged_char_path, "r", encoding="utf-16", errors="replace") as f:
             for line in f:
@@ -100,6 +164,7 @@ def main():
                     cid = parts[1]
                     code = parts[2]
                     name_key = parts[5]
+                    character_codes[cid] = code
                     # Filter for NPCs and Structures
                     if code.startswith("NPC_") or code.startswith("STRUCTURE_"):
                         if name_key in translations:
@@ -111,6 +176,16 @@ def main():
         sys.exit(1)
 
     print(f"Loaded {len(char_templates)} NPC templates from characterdata_all.txt.")
+
+    print("Step 4b: Loading object string positions...")
+    object_positions = {}
+    navmesh_dir = os.path.join(args.data, "navmesh")
+    if not os.path.isdir(navmesh_dir):
+        navmesh_dir = os.path.join(args.data, "NavMesh")
+    if os.path.isdir(navmesh_dir):
+        load_object_positions(find_file_case_insensitive(navmesh_dir, "objectstring.ifo"), object_positions)
+    load_object_positions(os.path.join(args.map, "objectstring.ifo"), object_positions)
+    print(f"Loaded {len(object_positions)} object positions.")
 
     print("Step 5: Loading teleport buildings...")
     buildings = {}
@@ -130,6 +205,7 @@ def main():
                     y = float(parts[45])
 
                     name = translations.get(namestrid, codename)
+                    character_codes[bid] = codename
                     buildings[bid] = {
                         "building_id": bid,
                         "codename": codename,
@@ -202,19 +278,30 @@ def main():
         for dst_id in links.get(tid, []):
             dest_t = teleports.get(dst_id)
             if dest_t:
+                dest_region = int(dest_t["region"])
+                dest_x = dest_t["x"]
+                dest_z = dest_t["z"]
+                dest_y = dest_t["y"]
+                dest_obj = object_positions.get(dest_t["codename"].lower())
+                if dest_obj:
+                    dest_region = to_signed_16(dest_obj[0])
+                    dest_x = dest_obj[1]
+                    dest_y = dest_obj[2]
+                    dest_z = dest_obj[3]
                 destinations.append(
                     {
                         "name": dest_t["name"],
-                        "region": int(dest_t["region"]),
-                        "x": int(dest_t["x"]),
-                        "z": int(dest_t["z"]),
-                        "y": int(dest_t["y"]),
+                        "region": dest_region,
+                        "x": int(dest_x),
+                        "z": int(dest_z),
+                        "y": int(dest_y),
                         "target_id": int(dst_id),
                     }
                 )
 
-        # If this is linked to an NPC (e.g. building_id corresponds to a char ID)
-        if bid in char_templates:
+        # Teleports attached to NPC characters are handled as NPC teleporter links
+        assoc_code = character_codes.get(bid, "")
+        if bid != "0" and assoc_code.upper().startswith("NPC_"):
             npc_teleport_links[bid] = destinations
             continue
 
@@ -224,9 +311,9 @@ def main():
             t_name = b["name"]
             t_codename = b["codename"]
             t_region = int(b["region"])
-            t_x = int(b["x"])
-            t_z = int(b["z"])
-            t_y = int(b["y"])
+            t_x = b["x"]
+            t_z = b["z"]
+            t_y = b["y"]
             # Map type
             b_type = b["type"]
             if b_type == "1":
@@ -246,19 +333,29 @@ def main():
             t_name = t["name"]
             t_codename = t["codename"]
             t_region = int(t["region"])
-            t_x = int(t["x"])
-            t_z = int(t["z"])
-            t_y = int(t["y"])
+            t_x = t["x"]
+            t_z = t["z"]
+            t_y = t["y"]
             t_type = 5
+
+        source_obj = object_positions.get(t_codename.lower())
+        if source_obj:
+            t_region = to_signed_16(source_obj[0])
+            t_x = source_obj[1]
+            t_y = source_obj[2]
+            t_z = source_obj[3]
+
+        if t_region == 0 or (t_x == 0 and t_y == 0):
+            continue
 
         teleports_output.append(
             {
                 "name": t_name,
                 "codename": t_codename,
                 "region": t_region,
-                "x": t_x,
-                "z": t_z,
-                "y": t_y,
+                "x": int(t_x),
+                "z": int(t_z),
+                "y": int(t_y),
                 "type": t_type,
                 "teleport": destinations,
             }
@@ -296,9 +393,10 @@ def main():
     print(f"Generated {len(npcs_output)} NPCs and {len(teleports_output)} physical teleports.")
 
     print("Step 10: Writing output JSON files...")
-    with open(os.path.join("map", "public", "assets", "npcs.json"), "w", encoding="utf-8") as f:
+    os.makedirs(args.assets, exist_ok=True)
+    with open(os.path.join(args.assets, "npcs.json"), "w", encoding="utf-8") as f:
         json.dump(npcs_output, f, indent=2)
-    with open(os.path.join("map", "public", "assets", "teleports.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(args.assets, "teleports.json"), "w", encoding="utf-8") as f:
         json.dump(teleports_output, f, indent=2)
 
     print("Done! game data files successfully generated.")

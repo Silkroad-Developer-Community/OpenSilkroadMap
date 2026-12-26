@@ -258,3 +258,8 @@ body {
 .saved-navlink-item .delete-btn:hover {
   opacity: 1;
 }
+
+.navlink-delete-box {
+  background-color: rgba(207, 102, 121, 0.15);
+  border-color: #cf6679;
+}

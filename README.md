@@ -29,24 +29,51 @@ deno install
 
 ### 2. Extracting Client Files (.pk2)
 
-Extract the PK2 archives into the `game_source` folder:
+Extract the PK2 archives into the `game_source` folder using [`pk2-cli`](https://github.com/Veykril/pk2/releases):
 
-You can use the [pk2_mate tool binary](https://github.com/Veykril/pk2/releases).
+```shell
+uv run scripts/extract_game_source.py
+```
+
+The default game directory is `C:\Program Files (x86)\Silkroad`. Override it with `--game-dir` or `SRO_GAME_DIR`:
+
+```shell
+uv run scripts/extract_game_source.py --game-dir "C:\Users\devbox\Games\Silkroad"
+```
+
+Or invoke `pk2-cli` directly:
 
 ```shell
 mkdir game_source
-pk2_mate extract --archive "C:\Games\SRO\Media.pk2" --out "game_source\Media"
-pk2_mate extract --archive "C:\Games\SRO\Data.pk2" --out "game_source\Data"
+pk2-cli "C:\Program Files (x86)\Silkroad\Media.pk2" extract --to game_source/Media /
+pk2-cli "C:\Program Files (x86)\Silkroad\Data.pk2" extract --to game_source/Data /
+pk2-cli "C:\Program Files (x86)\Silkroad\Map.pk2" extract --to game_source/Map /objectstring.ifo
 ```
+
+The script extracts only the assets required by the generators: world/dungeon minimap tiles, selected textdata files, enabled navmesh regions, dungeon DOF files, navmesh object chains, and `objectstring.ifo` from both Data and Map for ground teleport locations. Existing extracted files are not replaced unless `--clean` is passed.
 
 ### 3. Processing Silkroad Assets
 
+Run the complete pipeline against the default game directory (`C:\Program Files (x86)\Silkroad`):
+
 ```shell
-uv run scripts/generate_pmtiles.py
-uv run scripts/generate_game_data.py
+uv run scripts/build_assets.py
 ```
 
-You can delete the `game_source` directory afterwards.
+The pipeline design:
+
+1. Extracts only required client files from `Media.pk2`, `Data.pk2`, and `Map.pk2` into `game_source/` using `pk2-cli`.
+2. Generates PMTiles archives and `navmesh_dungeons.json`.
+3. Generates `npcs.json` and `teleports.json`.
+4. Deletes `game_source/` after the pipeline finishes, including on failure.
+
+Override the game directory with `--game-dir` or `SRO_GAME_DIR`, and use `--keep-game-source` to keep the extracted files:
+
+```shell
+uv run scripts/build_assets.py --game-dir "C:\Users\devbox\Games\Silkroad"
+```
+
+Generated assets are written to `map/public/assets/`.
 
 ### 4. Run the Development Server
 

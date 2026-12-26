@@ -24,35 +24,37 @@ import { updateNavmesh, getDungeonFloorKey } from "./navmesh";
 export const regionOverlaySource = new VectorSource();
 export const regionOverlayLayer = new VectorLayer({
   source: regionOverlaySource,
-  style: (feature) => {
-    const regionId = feature.get("regionId") as number;
-    const xSector = feature.get("xSector") as number;
-    const ySector = feature.get("ySector") as number;
-    const hex = "0x" + regionId.toString(16).toUpperCase();
-    return new Style({
-      stroke: new Stroke({
-        color: "rgba(187, 134, 252, 0.4)",
-        width: 1.5,
-      }),
-      fill: new Fill({
-        color: "rgba(187, 134, 252, 0.08)",
-      }),
-      text: new Text({
-        font: "bold 16px Roboto, monospace",
-        text: `ID: ${regionId}\nHex: ${hex}\n[${xSector}, ${ySector}]`,
-        fill: new Fill({
-          color: "#e0e0e0",
-        }),
-        stroke: new Stroke({
-          color: "#121212",
-          width: 3,
-        }),
-        textAlign: "center",
-        textBaseline: "middle",
-      }),
-    });
-  },
 });
+
+function createRegionOverlayStyle(regionId: number, xSector: number, ySector: number): Style {
+  const hex = "0x" + regionId.toString(16).toUpperCase();
+  return new Style({
+    stroke: new Stroke({
+      color: "rgba(187, 134, 252, 0.4)",
+      width: 1.5,
+    }),
+    fill: new Fill({
+      color: "rgba(187, 134, 252, 0.08)",
+    }),
+    text: new Text({
+      font: "bold 16px Roboto, monospace",
+      text: `ID: ${regionId}\nHex: ${hex}\n[${xSector}, ${ySector}]`,
+      fill: new Fill({
+        color: "#e0e0e0",
+      }),
+      stroke: new Stroke({
+        color: "#121212",
+        width: 3,
+      }),
+      textAlign: "center",
+      textBaseline: "middle",
+    }),
+  });
+}
+
+function isInteractiveLayer(layer: any): boolean {
+  return layer === markerLayer || layer === connectionLayer || (navlinkLayer.getVisible() && layer === navlinkLayer);
+}
 
 export let lastRegionId: number | null = null;
 export function resetLastRegionId() {
@@ -185,10 +187,10 @@ export const map = new Map({
     center: [135, 91], // Default center Jangan
     zoom: 6,
     minZoom: 0,
-    maxZoom: 12,
+    maxZoom: 9,
     resolutions: (() => {
       const res = [];
-      for (let z = 0; z <= 12; z++) {
+      for (let z = 0; z <= 9; z++) {
         res.push(1 / Math.pow(2, z));
       }
       return res;
@@ -196,7 +198,9 @@ export const map = new Map({
   }),
 });
 
-map.addInteraction(new DragPan({ condition: (e) => e.originalEvent.button === 1 }));
+const middleButtonDragPan = new DragPan({ condition: (e) => e.originalEvent.button === 1 });
+(middleButtonDragPan as any).__alwaysActivePan = true;
+map.addInteraction(middleButtonDragPan);
 map.getViewport().addEventListener("mousedown", (e) => {
   if (e.button === 1) e.preventDefault();
 });
@@ -209,6 +213,16 @@ map
 // Coordinates DOM panel
 const coordsVal = document.getElementById("coords-val");
 let lastCoordinate: number[] | null = null;
+
+export function getCopyCoordsText(): string {
+  const coord = lastCoordinate ?? map.getView().getCenter();
+  if (!coord) return "";
+  const [secX, secY] = coord;
+  const sro = convertMapToSRO(secX, secY, currentLayerKey);
+  const regionString =
+    currentLayerKey === "world" ? `${sro.region} (${sro.region & 0xff},${sro.region >> 8})` : `${sro.region}`;
+  return `X: ${sro.x}, Y: ${sro.y}, R: ${regionString}`;
+}
 
 export function updateCoordsVal() {
   if (!coordsVal) return;
@@ -282,6 +296,7 @@ map.on("pointermove", (event) => {
             xSector: x,
             ySector: y,
           });
+          feature.setStyle(createRegionOverlayStyle(rId, x, y));
           features.push(feature);
         }
       }
@@ -295,11 +310,13 @@ map.on("pointermove", (event) => {
   }
 
   // Throttle expensive hit detection
-  if (hoverTimeout !== null) return;
+  if (event.dragging || hoverTimeout !== null) return;
   hoverTimeout = window.setTimeout(() => {
     hoverTimeout = null;
     const pixel = map.getEventPixel(event.originalEvent);
-    const hitFeature = map.forEachFeatureAtPixel(pixel, (f) => f) as Feature | null;
+    const hitFeature = map.forEachFeatureAtPixel(pixel, (f) => f, {
+      layerFilter: isInteractiveLayer,
+    }) as Feature | null;
     const isClickable =
       hitFeature &&
       (hitFeature.getGeometry()?.getType() === "Point" ||
@@ -333,7 +350,9 @@ map.on("pointermove", (event) => {
 map.on("singleclick", (evt) => {
   if (editorEnabled && getMode() !== "view") return;
 
-  const feature = map.forEachFeatureAtPixel(evt.pixel, (f) => f) as Feature | null;
+  const feature = map.forEachFeatureAtPixel(evt.pixel, (f) => f, {
+    layerFilter: isInteractiveLayer,
+  }) as Feature | null;
 
   // Restore style of previously selected line feature
   if (
@@ -589,7 +608,7 @@ content.addEventListener("click", (e) => {
   // Pan view to destination coords
   map.getView().animate({
     center: coords,
-    zoom: 11,
+    zoom: 9,
     duration: 500,
   });
 

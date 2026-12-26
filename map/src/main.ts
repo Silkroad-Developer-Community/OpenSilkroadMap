@@ -9,16 +9,10 @@ import {
   setCurrentLayerKey,
   tileSource,
   updateCoordsVal,
+  getCopyCoordsText,
 } from "./map";
 import { getDungeonFloorKey, navmeshManifestPromise, registerCachedNavmesh, updateNavmesh } from "./navmesh";
-import {
-  fetchMarkersData,
-  npcsData,
-  renderTeleports,
-  setRenderTeleports,
-  teleportsData,
-  updateMarkers,
-} from "./markers";
+import { connectionLayer, fetchMarkersData, npcsData, teleportsData, updateMarkers } from "./markers";
 import { convertSROToMap } from "./coord";
 import { TELEPORT_TYPES } from "./styles";
 import { PMTilesDB } from "./pmtiles_db";
@@ -36,6 +30,11 @@ import {
   setOnChange,
   getEditActions,
   revertEditAction,
+  toggleEdgeSnap,
+  adjustSegmentLength,
+  getSegmentLength,
+  resetSegmentLength,
+  setSegmentLength,
   saveCheckpoint,
   getCheckpoints,
   loadCheckpoint,
@@ -172,36 +171,26 @@ fetchMarkersData(() => {
   updateNavmesh(map, currentLayerKey);
 });
 
-let teleportRenderTimeout: number | null = null;
+let connectionShowTimeout: number | null = null;
 
-map.on("movestart", () => {
-  if (teleportRenderTimeout !== null) {
-    clearTimeout(teleportRenderTimeout);
-    teleportRenderTimeout = null;
+function hideConnectionsDuringInteraction() {
+  if (connectionShowTimeout !== null) {
+    clearTimeout(connectionShowTimeout);
+    connectionShowTimeout = null;
   }
-  setRenderTeleports(false);
-  updateMarkers(currentLayerKey);
-});
+  connectionLayer.setVisible(false);
+}
 
-map.on("pointerdrag", () => {
-  if (teleportRenderTimeout !== null) {
-    clearTimeout(teleportRenderTimeout);
-    teleportRenderTimeout = null;
-  }
-  if (renderTeleports) {
-    setRenderTeleports(false);
-    updateMarkers(currentLayerKey);
-  }
-});
+map.on("movestart", hideConnectionsDuringInteraction);
+map.on("pointerdrag", hideConnectionsDuringInteraction);
 
 map.on("moveend", () => {
-  if (teleportRenderTimeout !== null) {
-    clearTimeout(teleportRenderTimeout);
+  if (connectionShowTimeout !== null) {
+    clearTimeout(connectionShowTimeout);
   }
-  teleportRenderTimeout = window.setTimeout(() => {
-    teleportRenderTimeout = null;
-    setRenderTeleports(true);
-    updateMarkers(currentLayerKey);
+  connectionShowTimeout = window.setTimeout(() => {
+    connectionShowTimeout = null;
+    connectionLayer.setVisible(true);
   }, 500);
 });
 
@@ -299,7 +288,7 @@ function renderCategories(query = "") {
         const view = map.getView();
         view.animate({
           center: coords,
-          zoom: 11,
+          zoom: 9,
           duration: 500,
         });
 
@@ -486,27 +475,49 @@ const editorExportBtn = document.getElementById("editor-export-btn") as HTMLButt
 const editorResetBtn = document.getElementById("editor-reset-btn") as HTMLButtonElement | null;
 const editorImportBtn = document.getElementById("editor-import-btn") as HTMLButtonElement | null;
 const editorFileInput = document.getElementById("editor-file-input") as HTMLInputElement | null;
+const editorSegmentLengthInput = document.getElementById("editor-segment-length") as HTMLInputElement | null;
 
 const editorStatusMessages: Record<string, string> = {
-  view: "Extend (default) · S=Move · D=Delete · Esc=idle",
-  extend: "Click a source node, then click on the map to extend (50m segments) · Esc to idle",
-  delete: "Click a node or edge to delete it · Esc to idle",
+  view: "Extend E · Direct W · S=Move · D=Delete · Z=Snap · Q/A=Seg±10 · R=50 · Esc=idle",
+  extend: "Click a source node, then click on the map to extend · Esc to idle",
+  "extend-direct": "Click a source node, then click destination to connect directly · Esc to idle",
+  delete: "Click a node or edge, or drag a rectangle, to delete · Esc to idle",
   move: "Drag any node to reposition it · Esc to idle",
 };
 
+function syncSegmentLengthInput() {
+  if (editorSegmentLengthInput) editorSegmentLengthInput.value = String(getSegmentLength());
+}
+
 function updateEditorUI() {
   if (!editorToolbar || !editorStatus) return;
+  syncSegmentLengthInput();
 
   editorToolbar.style.display = editorEnabled ? "block" : "none";
 
   if (editorEnabled) {
     const mode = getMode();
-    editorStatus.textContent = editorStatusMessages[mode] || "";
+    editorStatus.textContent =
+      mode === "extend"
+        ? `Click a source node, then click on the map to extend (${getSegmentLength()}m segments) · Esc to idle`
+        : editorStatusMessages[mode] || "";
     document.querySelectorAll(".editor-mode-btn").forEach((btn) => {
       const el = btn as HTMLElement;
       el.classList.toggle("active", el.dataset.mode === mode);
     });
   }
+}
+
+if (editorSegmentLengthInput) {
+  editorSegmentLengthInput.addEventListener("input", () => {
+    if (editorSegmentLengthInput.value.trim() === "") return;
+    setSegmentLength(Number(editorSegmentLengthInput.value));
+  });
+  editorSegmentLengthInput.addEventListener("change", () => {
+    const value = setSegmentLength(Number(editorSegmentLengthInput.value));
+    editorSegmentLengthInput.value = String(value);
+    if (editorStatus) editorStatus.textContent = `Max segment distance: ${value}m`;
+  });
 }
 
 const editorSaveBtn = document.getElementById("editor-save-btn") as HTMLButtonElement | null;
@@ -637,13 +648,74 @@ document.addEventListener("keydown", (e) => {
     }
     return;
   }
+  const target = e.target as HTMLElement | null;
+  const isTextInput =
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target?.isContentEditable === true;
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    !e.shiftKey &&
+    !e.altKey &&
+    e.key.toLowerCase() === "g"
+  ) {
+    if (isTextInput || window.getSelection()?.toString()) return;
+    const text = getCopyCoordsText();
+    if (!text) return;
+    e.preventDefault();
+    const copyFallback = () => {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textarea);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(copyFallback);
+    } else {
+      copyFallback();
+    }
+    return;
+  }
   if (!editorEnabled) return;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !isTextInput) {
+    const actions = getEditActions();
+    if (actions.length > 0) {
+      e.preventDefault();
+      revertEditAction(actions[0].id);
+      refreshEditActionsList();
+      return;
+    }
+  }
   if (e.key === "Escape") {
     setMode("view");
     updateEditorUI();
     return;
   }
-  const keyMode: Record<string, string> = { e: "extend", s: "move", d: "delete" };
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key.toLowerCase() === "z") {
+    const enabled = toggleEdgeSnap();
+    if (editorStatus) editorStatus.textContent = `Edge snap ${enabled ? "ON" : "OFF"}`;
+    return;
+  }
+  if (e.key.toLowerCase() === "q" || e.key.toLowerCase() === "a") {
+    const delta = e.key.toLowerCase() === "q" ? 1 : -1;
+    const length = adjustSegmentLength(delta);
+    syncSegmentLengthInput();
+    if (editorStatus) editorStatus.textContent = `Segment length: ${length}m`;
+    return;
+  }
+  if (e.key.toLowerCase() === "r") {
+    const length = resetSegmentLength();
+    syncSegmentLengthInput();
+    if (editorStatus) editorStatus.textContent = `Segment length: ${length}m`;
+    return;
+  }
+  const keyMode: Record<string, string> = { e: "extend", w: "extend-direct", s: "move", d: "delete" };
   const mode = keyMode[e.key.toLowerCase()];
   if (mode) {
     setMode(mode as any);

@@ -6,6 +6,8 @@
 - **Build**: `deno run -A npm:vite build` (run from `map/`)
 - **Full build**: `deno task build` — runs tsc then vite build
 - All commands runnable from repo root; internally delegate to `map/`
+- **Full asset pipeline**: `uv run scripts/build_assets.py` — extracts required files with `pk2-cli` into `game_source/`, runs both generators, then deletes `game_source/` (`--game-dir`/`SRO_GAME_DIR` overrides the default `C:\Program Files (x86)\Silkroad`, `--keep-game-source` preserves extraction)
+- **Extract test data only**: `uv run scripts/extract_game_source.py` — selectively extracts generator-required assets from `Media.pk2`, `Data.pk2`, and `Map.pk2` into `game_source/`
 
 ## TypeScript
 
