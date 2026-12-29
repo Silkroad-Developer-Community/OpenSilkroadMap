@@ -12,7 +12,7 @@ import { currentLayerKey } from "./map";
 import { convertMapToSRO } from "./coord";
 import { PMTilesDB } from "./pmtiles_db";
 import { navlinkData, decompressGzipBufferToText, setNavlinkData } from "./navlink";
-import { navlinkSource, navlinkLayer } from "./navlink_viz";
+import { navlinkSource, navlinkLayer, getShowNavlinkTeleports } from "./navlink_viz";
 import { getDungeonFloorKey } from "./navmesh";
 
 const EDITS_DB_KEY = "navlink_edits";
@@ -810,6 +810,7 @@ function deleteFeaturesInExtent(extent: number[]) {
   const selectedEdgeIds = new Set<string>();
   for (const feature of navlinkSource.getFeatures()) {
     const linkType = feature.get("linkType") as string;
+    if (linkType === "teleport" && !getShowNavlinkTeleports()) continue;
     const geometry = feature.getGeometry();
     if (!geometry || !geometry.intersectsExtent(extent)) continue;
     if (linkType === "node") {
@@ -1053,7 +1054,7 @@ function reRenderFromWorkingData() {
         npc: edge.npc,
         dest: edge.dest,
       });
-      if (!navlinkData?.edges?.[generateEdgeId(edge.from, edge.to)]) {
+      if (edge.type !== "teleport" && !navlinkData?.edges?.[generateEdgeId(edge.from, edge.to)]) {
         feature.setStyle(newEdgeStyle);
       }
       navlinkSource.addFeature(feature);

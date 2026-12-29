@@ -16,6 +16,7 @@ import { connectionLayer, fetchMarkersData, npcsData, teleportsData, updateMarke
 import { convertSROToMap } from "./coord";
 import { TELEPORT_TYPES } from "./styles";
 import { PMTilesDB } from "./pmtiles_db";
+import { setShowNavlinkTeleports } from "./navlink_viz";
 import { assetUrl } from "./asset_url";
 import {
   initEditor,
@@ -122,6 +123,20 @@ if (toggleAllBtn) {
     });
 
     updateMarkers(currentLayerKey);
+  });
+}
+
+// Handle NavLink teleport display toggle
+const navlinkTeleportsToggle = document.getElementById("navlink-teleports-toggle") as HTMLInputElement | null;
+if (navlinkTeleportsToggle) {
+  const savedNavlinkTeleports = localStorage.getItem("navlink-teleports-toggle");
+  if (savedNavlinkTeleports !== null) {
+    navlinkTeleportsToggle.checked = savedNavlinkTeleports === "true";
+  }
+  setShowNavlinkTeleports(navlinkTeleportsToggle.checked);
+  navlinkTeleportsToggle.addEventListener("change", () => {
+    localStorage.setItem("navlink-teleports-toggle", String(navlinkTeleportsToggle.checked));
+    setShowNavlinkTeleports(navlinkTeleportsToggle.checked);
   });
 }
 
