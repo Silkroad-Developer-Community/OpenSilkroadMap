@@ -40,6 +40,7 @@ export interface NavlinkWorkingEdge {
 
 let workingNodes: Record<string, { x: number; y: number; region: number }> = {};
 let workingEdges: Record<string, NavlinkWorkingEdge> = {};
+let workingMetadata: Record<string, any> | null = null;
 
 let selectInteraction: Select | null = null;
 let translateInteraction: Translate | null = null;
@@ -148,6 +149,28 @@ function deepCloneNavlinkData() {
   workingEdges = JSON.parse(JSON.stringify(navlinkData.edges || {}));
 }
 
+function extractMetadata(data: any): Record<string, any> | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const { nodes: _nodes, edges: _edges, ...metadata } = data;
+  return Object.keys(metadata).length ? metadata : null;
+}
+
+function defaultMetadata(): Record<string, any> {
+  return {
+    version: 1,
+    date: new Date().toISOString().split("T")[0],
+    copyright: "",
+    license: "",
+    maintainer: "",
+    contributors: [],
+    changelogs: [],
+  };
+}
+
+function currentMetadata(): Record<string, any> {
+  return workingMetadata ?? extractMetadata(navlinkData) ?? defaultMetadata();
+}
+
 function serializeWorkingData(): any {
   const cleanedEdges: Record<string, any> = {};
   for (const [id, edge] of Object.entries(workingEdges)) {
@@ -170,13 +193,7 @@ function serializeWorkingData(): any {
   }
 
   return {
-    version: navlinkData?.version ?? 1,
-    date: navlinkData?.date ?? new Date().toISOString().split("T")[0],
-    copyright: navlinkData?.copyright ?? "",
-    license: navlinkData?.license ?? "",
-    maintainer: navlinkData?.maintainer ?? "",
-    contributors: navlinkData?.contributors ?? [],
-    changelogs: navlinkData?.changelogs ?? [],
+    ...currentMetadata(),
     nodes: workingNodes,
     edges: cleanedEdges,
   };
@@ -1080,6 +1097,8 @@ async function loadEditsFromDB() {
       const data = JSON.parse(text);
       if (data.nodes) workingNodes = data.nodes;
       if (data.edges) workingEdges = data.edges;
+      const metadata = extractMetadata(data);
+      if (metadata) workingMetadata = metadata;
       isDirty = true;
     }
   } catch (e) {
@@ -1093,6 +1112,7 @@ export async function resetEdits() {
   await PMTilesDB.delete(EDITS_DB_KEY);
   workingNodes = JSON.parse(JSON.stringify(navlinkData?.nodes || {}));
   workingEdges = JSON.parse(JSON.stringify(navlinkData?.edges || {}));
+  workingMetadata = extractMetadata(navlinkData);
   reRenderFromWorkingData();
   if (onChangeCallback) onChangeCallback();
 }
@@ -1201,6 +1221,8 @@ export async function loadCheckpoint(id: string): Promise<void> {
   if (!data.nodes || !data.edges) throw new Error("Invalid checkpoint data");
   workingNodes = JSON.parse(JSON.stringify(data.nodes));
   workingEdges = JSON.parse(JSON.stringify(data.edges));
+  const metadata = extractMetadata(data);
+  if (metadata) workingMetadata = metadata;
   isDirty = true;
   clearEditActions();
   saveEditsToDB();
@@ -1234,6 +1256,7 @@ export async function loadCustomFile(file: File): Promise<void> {
     setNavlinkData(data);
     workingNodes = JSON.parse(JSON.stringify(data.nodes));
     workingEdges = JSON.parse(JSON.stringify(data.edges));
+    workingMetadata = extractMetadata(data);
     isDirty = true;
     clearEditActions();
     saveEditsToDB();
