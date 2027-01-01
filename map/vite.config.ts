@@ -3,7 +3,7 @@ import tailwindcss from "tailwindcss";
 import autoprefixer from "autoprefixer";
 
 export default defineConfig({
-  base: Deno.env.get("PAGES_BASE_PATH") ?? "/",
+  base: Deno.env.get("PAGES_BASE_PATH") ?? "./",
   publicDir: Deno.env.get("PAGES_PUBLIC_DIR") ?? "public",
   css: {
     postcss: {

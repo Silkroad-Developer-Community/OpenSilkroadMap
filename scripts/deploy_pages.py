@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -86,14 +85,6 @@ def validate_runtime_assets() -> list[str]:
     return sorted(name.removesuffix(".pmtiles") for name in archives)
 
 
-def repository_base_path() -> str:
-    remote = run(["git", "remote", "get-url", "origin"], ROOT_DIR, capture=True)
-    match = re.search(r"(?:github\.com[:/])[^/]+/([^/]+?)(?:\.git)?$", remote.rstrip("/"))
-    if not match:
-        raise RuntimeError(f"Could not derive the GitHub Pages path from origin remote: {remote}")
-    return f"/{match.group(1)}/"
-
-
 def stage_runtime_assets(destination: Path, dungeon_navmesh_archives: list[str]) -> None:
     assets_destination = destination / "assets"
     assets_destination.mkdir(parents=True)
@@ -110,7 +101,7 @@ def stage_runtime_assets(destination: Path, dungeon_navmesh_archives: list[str])
 
 def build_site(dungeon_navmesh_archives: list[str]) -> None:
     env = os.environ.copy()
-    env["PAGES_BASE_PATH"] = repository_base_path()
+    env["PAGES_BASE_PATH"] = "./"
     with tempfile.TemporaryDirectory(prefix="opensilkroad-runtime-") as public_dir:
         stage_runtime_assets(Path(public_dir), dungeon_navmesh_archives)
         env["PAGES_PUBLIC_DIR"] = public_dir
